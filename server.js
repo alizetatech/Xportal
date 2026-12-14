@@ -57,12 +57,52 @@ function requireAuth(req, res, next) {
   next();
 }
 
+// Limitador de intentos fallidos contra fuerza bruta (login y PIN)
+const authFailures = new Map();
+const MAX_AUTH_ATTEMPTS = 5;
+const AUTH_LOCKOUT_MS = 60 * 1000;
+
+function getLockoutSeconds(bucket) {
+  const entry = authFailures.get(bucket);
+  if (!entry || !entry.lockedUntil) return 0;
+  const remaining = Math.ceil((entry.lockedUntil - Date.now()) / 1000);
+  if (remaining <= 0) {
+    authFailures.delete(bucket);
+    return 0;
+  }
+  return remaining;
+}
+
+function recordAuthFailure(bucket) {
+  const entry = authFailures.get(bucket) || { count: 0, lockedUntil: 0 };
+  entry.count += 1;
+  if (entry.count >= MAX_AUTH_ATTEMPTS) {
+    entry.lockedUntil = Date.now() + AUTH_LOCKOUT_MS;
+    entry.count = 0;
+  }
+  authFailures.set(bucket, entry);
+}
+
+function clearAuthFailures(bucket) {
+  authFailures.delete(bucket);
+}
+
+function isAllowedOrigin(origin) {
+  return origin === `http://127.0.0.1:${PORT}` || origin === `http://localhost:${PORT}`;
+}
+
 function requireLockCode(req, res, next) {
   if (!vault.hasLockCode()) return next();
-  const code = req.headers['x-lock-code'] || req.body?.lockCode || '';
+  const waitSec = getLockoutSeconds('lockcode');
+  if (waitSec > 0) {
+    return res.status(429).json({ error: `Demasiados intentos fallidos. Espera ${waitSec}s.` });
+  }
+  const code = String(req.headers['x-lock-code'] || req.body?.lockCode || '');
   if (!vault.verifyLockCode(code)) {
+    if (code) recordAuthFailure('lockcode');
     return res.status(403).json({ error: 'Código de seguridad incorrecto o requerido.', codeRequired: true });
   }
+  clearAuthFailures('lockcode');
   next();
 }
 
@@ -91,12 +131,18 @@ app.post('/api/auth/setup', (req, res) => {
 });
 
 app.post('/api/auth/login', (req, res) => {
+  const waitSec = getLockoutSeconds('login');
+  if (waitSec > 0) {
+    return res.status(429).json({ error: `Demasiados intentos fallidos. Espera ${waitSec}s.` });
+  }
   try {
     const { username, password } = req.body || {};
     const status = vault.unlock(username, password);
+    clearAuthFailures('login');
     issueSessionCookie(res);
     res.json({ ...status, authenticated: true });
   } catch (err) {
+    recordAuthFailure('login');
     res.status(401).json({ error: err.message });
   }
 });
@@ -139,6 +185,8 @@ app.post('/api/profiles', requireLockCode, (req, res) => {
   const config = loadConfig();
   const body = req.body || {};
   const id = body.id || crypto.randomUUID();
+  const idx = config.profiles.findIndex((p) => p.id === id);
+  const existing = idx >= 0 ? config.profiles[idx] : null;
 
   const profile = {
     id,
@@ -150,10 +198,10 @@ app.post('/api/profiles', requireLockCode, (req, res) => {
     authType: body.authType === 'password' ? 'password' : 'key',
     privateKeyPath: body.privateKeyPath || '',
     hasPassphrase: Boolean(body.hasPassphrase),
+    hostFingerprint: existing?.hostFingerprint || '',
     preferredRoute: ['auto', 'lan', 'remote'].includes(body.preferredRoute) ? body.preferredRoute : 'auto',
   };
 
-  const idx = config.profiles.findIndex((p) => p.id === id);
   if (idx >= 0) config.profiles[idx] = profile;
   else config.profiles.push(profile);
 
@@ -209,7 +257,16 @@ app.post('/api/connect', async (req, res) => {
     if (!profile) {
       return res.status(404).json({ error: 'Perfil no encontrado.' });
     }
-    const state = await sshManager.connect(profile, { password, passphrase });
+    let pinnedFingerprint = null;
+    const state = await sshManager.connect(profile, {
+      password,
+      passphrase,
+      onHostFingerprint: (fp) => { pinnedFingerprint = fp; },
+    });
+    if (pinnedFingerprint && !profile.hostFingerprint) {
+      profile.hostFingerprint = pinnedFingerprint;
+      saveConfig(config);
+    }
     res.json({ state });
   } catch (err) {
     res.status(400).json({ error: err.message });
@@ -296,12 +353,16 @@ app.get('/api/sftp/download', async (req, res) => {
   try {
     const remotePath = String(req.query.path || '');
     if (!remotePath) return res.status(400).json({ error: 'Ruta requerida.' });
-    const buf = await sshManager.readFileBuffer(remotePath);
+    const stream = await sshManager.openReadStream(remotePath);
     const filename = path.posix.basename(remotePath) || 'archivo';
+    stream.once('error', (err) => {
+      if (!res.headersSent) res.status(400).json({ error: err.message });
+      else res.destroy();
+    });
     res.setHeader('Content-Disposition', `attachment; filename="${encodeURIComponent(filename)}"`);
-    res.send(buf);
+    stream.pipe(res);
   } catch (err) {
-    res.status(400).json({ error: err.message });
+    if (!res.headersSent) res.status(400).json({ error: err.message });
   }
 });
 
@@ -338,6 +399,11 @@ sshManager.on('state', (state) => {
 });
 
 server.on('upgrade', (req, socket, head) => {
+  if (!isAllowedOrigin(req.headers.origin)) {
+    socket.write('HTTP/1.1 403 Forbidden\r\n\r\n');
+    socket.destroy();
+    return;
+  }
   if (!isValidSession(req)) {
     socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n');
     socket.destroy();
