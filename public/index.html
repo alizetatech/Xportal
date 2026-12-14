@@ -1,0 +1,462 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="color-scheme" content="light dark">
+  <title>Portalx — Túnel Seguro Windows ↔ Debian</title>
+  <link rel="stylesheet" href="/vendor/xterm/css/xterm.css">
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-mark" aria-hidden="true">⇄</span>
+      <div>
+        <h1>Portalx</h1>
+        <p class="subtitle">Windows ↔ Debian Secure Tunnel &amp; Access</p>
+      </div>
+    </div>
+
+    <div class="status-cluster">
+      <div id="conn-badge" class="badge badge-offline" aria-live="polite">
+        <span class="dot" aria-hidden="true"></span>
+        <span id="conn-badge-text">Desconectado</span>
+      </div>
+      <button id="btn-disconnect" type="button" class="btn btn-danger" hidden>Desconectar</button>
+      <button id="btn-set-lockcode" type="button" class="btn btn-ghost" hidden>🔑 Código</button>
+      <button id="btn-lock-vault" type="button" class="btn btn-ghost" hidden>🔒 Bloquear</button>
+    </div>
+  </header>
+
+  <!-- PANTALLA DE BÓVEDA / LOGIN -->
+  <section id="auth-gate" class="auth-gate" hidden>
+    <div class="card auth-card">
+      <h2 id="auth-title">Bóveda Encriptada Portalx</h2>
+      <p id="auth-desc" class="hint"></p>
+      <form id="auth-form" class="form-grid" novalidate>
+        <div class="field">
+          <label for="auth-user">Usuario Administrador</label>
+          <input id="auth-user" type="text" required minlength="2" autocomplete="username" data-error="auth-user-err" autofocus>
+          <div id="auth-user-err" class="error-msg"><span role="img" aria-label="Error">❌</span> Mínimo 2 caracteres.</div>
+        </div>
+        <div class="field">
+          <label for="auth-pass">Contraseña Maestra</label>
+          <input id="auth-pass" type="password" required minlength="8" autocomplete="current-password" data-error="auth-pass-err">
+          <div id="auth-pass-err" class="error-msg"><span role="img" aria-label="Error">❌</span> Mínimo 8 caracteres.</div>
+        </div>
+        <div class="field" id="auth-confirm-wrap" hidden>
+          <label for="auth-pass-confirm">Confirmar Contraseña Maestra</label>
+          <input id="auth-pass-confirm" type="password" minlength="8" autocomplete="new-password">
+        </div>
+        <div class="field" id="auth-lockcode-wrap" hidden>
+          <label for="auth-lockcode">Código de Bloqueo y Acciones Críticas (mín. 4)</label>
+          <span class="hint">Se pedirá para bloquear la pantalla y al guardar, modificar o eliminar datos.</span>
+          <input id="auth-lockcode" type="password" minlength="4" autocomplete="off" placeholder="Ej. 1234 o PIN alfanumérico">
+        </div>
+        <button id="auth-submit" type="submit" class="btn btn-primary">Desbloquear</button>
+      </form>
+    </div>
+  </section>
+
+  <div id="app-shell" hidden>
+  <nav class="tabs" aria-label="Secciones principales">
+    <button type="button" class="tab active" data-tab="connect">Conexión y Estado</button>
+    <button type="button" class="tab" data-tab="tunnels">Túneles de Red</button>
+    <button type="button" class="tab" data-tab="terminal">Terminal Web</button>
+    <button type="button" class="tab" data-tab="sftp">Archivos SFTP</button>
+    <button type="button" class="tab" data-tab="vault">Bóveda / Datos</button>
+    <button type="button" class="tab" data-tab="setup">Configurar Debian / VPN</button>
+  </nav>
+
+  <main class="container">
+    <!-- TAB 1: CONEXIÓN Y ESTADO -->
+    <section id="tab-connect" class="panel active">
+      <div class="grid-2">
+        <div class="card">
+          <div class="card-header">
+            <h2>Perfiles de Servidor Debian</h2>
+            <button id="btn-new-profile" type="button" class="btn btn-primary">+ Nuevo Perfil</button>
+          </div>
+          <p class="hint">
+            Configura la IP local (LAN) y la IP remota/VPN (ej. Tailscale). En modo <strong>Auto</strong>, Portalx prueba la red local primero y cambia a remoto si estás fuera de casa.
+          </p>
+          <div id="profiles-list" class="stack"></div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <h2>Estado del Servidor Debian</h2>
+            <button id="btn-refresh-telemetry" type="button" class="btn btn-ghost" disabled>Actualizar</button>
+          </div>
+          <div id="telemetry-box" class="telemetry-empty">
+            Conéctate a un perfil para ver CPU/RAM, disco, interfaces de red, IP de Tailscale y puertos escuchando en Debian.
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 2: TÚNELES -->
+    <section id="tab-tunnels" class="panel" hidden>
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <h2>Túneles de Red y Port Forwarding</h2>
+            <p class="hint">Enruta puertos entre tu PC Windows y tu servidor Debian a través del túnel SSH cifrado.</p>
+          </div>
+          <button id="btn-new-tunnel" type="button" class="btn btn-primary">+ Nuevo Túnel</button>
+        </div>
+
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Nombre</th>
+                <th>Tipo</th>
+                <th>Origen (Windows / Debian)</th>
+                <th>Destino</th>
+                <th>Estado</th>
+                <th>Tráfico</th>
+                <th>Acciones</th>
+              </tr>
+            </thead>
+            <tbody id="tunnels-tbody"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 3: TERMINAL WEB -->
+    <section id="tab-terminal" class="panel" hidden>
+      <div class="card terminal-card">
+        <div class="card-header">
+          <div>
+            <h2>Terminal SSH Interactiva</h2>
+            <p class="hint">Sesión bash directa en tu servidor Debian.</p>
+          </div>
+          <div class="actions-row">
+            <button id="btn-term-connect" type="button" class="btn btn-primary">Abrir Terminal</button>
+            <button id="btn-term-close" type="button" class="btn btn-ghost" hidden>Cerrar</button>
+          </div>
+        </div>
+        <div id="terminal-container" class="terminal-box"></div>
+      </div>
+    </section>
+
+    <!-- TAB 4: SFTP -->
+    <section id="tab-sftp" class="panel" hidden>
+      <div class="card">
+        <div class="card-header">
+          <h2>Explorador de Archivos (SFTP)</h2>
+          <div class="actions-row">
+            <label class="btn btn-primary file-btn">
+              Subir Archivo
+              <input id="sftp-upload-input" type="file" hidden>
+            </label>
+          </div>
+        </div>
+
+        <form id="sftp-path-form" class="path-bar">
+          <button id="btn-sftp-up" type="button" class="btn btn-ghost">↑ Subir nivel</button>
+          <input id="sftp-path-input" type="text" value="/home" aria-label="Ruta remota en Debian">
+          <button type="submit" class="btn btn-primary">Ir</button>
+        </form>
+
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Nombre</th>
+                <th>Tamaño</th>
+                <th>Acción</th>
+              </tr>
+            </thead>
+            <tbody id="sftp-tbody"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 5: BÓVEDA / DATOS ENCRIPTADOS -->
+    <section id="tab-vault" class="panel" hidden>
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <h2>Bóveda de Datos Encriptados (AES-256-GCM)</h2>
+            <p class="hint">Guarda llaves de Headscale, tokens, notas de servidores o credenciales cifradas con tu contraseña maestra.</p>
+          </div>
+          <button id="btn-new-secret" type="button" class="btn btn-primary">+ Nuevo Dato</button>
+        </div>
+        <div id="secrets-list" class="stack"></div>
+      </div>
+    </section>
+
+    <!-- TAB 6: CONFIGURAR DEBIAN / VPN -->
+    <section id="tab-setup" class="panel" hidden>
+      <div class="grid-2">
+        <div class="card">
+          <h2>1. Preparar Servidor Debian (LAN + Internet)</h2>
+          <p class="hint">
+            Genera un script para ejecutar en tu Debian. Instala OpenSSH, firewall UFW, Fail2Ban y <strong>Tailscale</strong> (VPN mesh gratuita que conecta Windows y Debian desde cualquier lugar sin abrir puertos en tu router).
+          </p>
+          <form id="script-form" class="form-grid">
+            <div class="field">
+              <label for="sc-port">Puerto SSH</label>
+              <input id="sc-port" type="number" min="1" max="65535" value="22" required>
+            </div>
+            <div class="field">
+              <label for="sc-user">Usuario Debian</label>
+              <input id="sc-user" type="text" value="debian" required>
+            </div>
+            <div class="field">
+              <label for="sc-host">IP o Host Debian</label>
+              <input id="sc-host" type="text" value="192.168.1.50" required>
+            </div>
+            <div class="field">
+              <label for="sc-headscale">URL de tu Headscale (opcional)</label>
+              <span class="hint">Déjalo vacío para Tailscale oficial, o pon tu servidor ej. https://headscale.tudominio.com</span>
+              <input id="sc-headscale" type="text" placeholder="https://headscale.tudominio.com">
+            </div>
+            <label class="check-row">
+              <input id="sc-tailscale" type="checkbox" checked>
+              <span>Incluir Tailscale (acceso por Internet sin abrir puertos)</span>
+            </label>
+            <label class="check-row">
+              <input id="sc-fail2ban" type="checkbox" checked>
+              <span>Incluir Fail2Ban (protección contra fuerza bruta)</span>
+            </label>
+            <button type="submit" class="btn btn-primary">Generar Scripts</button>
+          </form>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <h3>Script para ejecutar en Debian</h3>
+            <button type="button" class="btn btn-ghost copy-btn" data-copy="out-debian-script">Copiar</button>
+          </div>
+          <pre id="out-debian-script" class="code-box"></pre>
+
+          <div class="card-header" style="margin-top: 1rem;">
+            <h3>Copiar Llave SSH desde Windows (PowerShell)</h3>
+            <button type="button" class="btn btn-ghost copy-btn" data-copy="out-win-cmd">Copiar</button>
+          </div>
+          <pre id="out-win-cmd" class="code-box"></pre>
+        </div>
+      </div>
+    </section>
+  </main>
+  </div>
+
+  <!-- DIALOG: DATO ENCRIPTADO -->
+  <dialog id="secret-dialog" closedby="any" aria-labelledby="secret-dialog-title">
+    <h1 id="secret-dialog-title">Guardar Dato en Bóveda</h1>
+    <form id="secret-form" class="form-grid" novalidate>
+      <input type="hidden" id="sec-id">
+      <div class="grid-2-tight">
+        <div class="field">
+          <label for="sec-title">Título</label>
+          <input id="sec-title" type="text" required placeholder="Ej. Headscale Pre-Auth Key" data-error="sec-title-err" autofocus>
+          <div id="sec-title-err" class="error-msg"><span role="img" aria-label="Error">❌</span> Título requerido.</div>
+        </div>
+        <div class="field">
+          <label for="sec-cat">Categoría</label>
+          <input id="sec-cat" type="text" value="General" placeholder="VPS, Headscale, SSH...">
+        </div>
+      </div>
+      <div class="field">
+        <label for="sec-value">Valor / Secreto</label>
+        <input id="sec-value" type="text" required placeholder="Token, contraseña, clave o dato" data-error="sec-value-err">
+        <div id="sec-value-err" class="error-msg"><span role="img" aria-label="Error">❌</span> Valor requerido.</div>
+      </div>
+      <div class="field">
+        <label for="sec-notes">Notas adicionales (opcional)</label>
+        <input id="sec-notes" type="text" placeholder="Ej. Vence en 90 días / Servidor OVH">
+      </div>
+      <div class="dialog-actions">
+        <button type="button" id="sec-cancel" class="btn btn-ghost">Cancelar</button>
+        <button type="submit" class="btn btn-primary">Guardar Encriptado</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- DIALOG: PERFIL DE SERVIDOR -->
+  <dialog id="profile-dialog" closedby="any" aria-labelledby="profile-dialog-title">
+    <h1 id="profile-dialog-title">Perfil de Servidor Debian</h1>
+    <form id="profile-form" class="form-grid" novalidate>
+      <input type="hidden" id="pf-id">
+      <div class="field">
+        <label for="pf-name">Nombre del perfil</label>
+        <input id="pf-name" type="text" required placeholder="Ej. Mi Servidor Debian" data-error="pf-name-err" autofocus>
+        <div id="pf-name-err" class="error-msg"><span role="img" aria-label="Error">❌</span> Ingresa un nombre para el perfil.</div>
+      </div>
+
+      <div class="grid-2-tight">
+        <div class="field">
+          <label for="pf-lan">IP Red Local (LAN)</label>
+          <span class="hint">Ej. 192.168.1.50</span>
+          <input id="pf-lan" type="text" placeholder="192.168.1.50">
+        </div>
+        <div class="field">
+          <label for="pf-remote">Host Remoto / Tailscale / VPN</label>
+          <span class="hint">Ej. 100.85.12.34 o midominio.com</span>
+          <input id="pf-remote" type="text" placeholder="100.x.y.z">
+        </div>
+      </div>
+
+      <div class="grid-2-tight">
+        <div class="field">
+          <label for="pf-user">Usuario SSH</label>
+          <input id="pf-user" type="text" required value="debian" data-error="pf-user-err">
+          <div id="pf-user-err" class="error-msg"><span role="img" aria-label="Error">❌</span> Usuario requerido.</div>
+        </div>
+        <div class="field">
+          <label for="pf-port">Puerto SSH</label>
+          <input id="pf-port" type="number" min="1" max="65535" required value="22" data-error="pf-port-err">
+          <div id="pf-port-err" class="error-msg"><span role="img" aria-label="Error">❌</span> Puerto válido entre 1 y 65535.</div>
+        </div>
+      </div>
+
+      <div class="grid-2-tight">
+        <div class="field">
+          <label for="pf-route">Estrategia de Ruta</label>
+          <select id="pf-route">
+            <option value="auto">Auto (LAN primero, luego Remoto)</option>
+            <option value="lan">Solo LAN</option>
+            <option value="remote">Solo Remoto / VPN</option>
+          </select>
+        </div>
+        <div class="field">
+          <label for="pf-auth">Autenticación</label>
+          <select id="pf-auth">
+            <option value="key">Llave Privada SSH (Recomendado)</option>
+            <option value="password">Contraseña</option>
+          </select>
+        </div>
+      </div>
+
+      <div class="field" id="pf-key-wrap">
+        <label for="pf-key">Ruta de Llave Privada en Windows</label>
+        <span id="pf-keys-hint" class="hint"></span>
+        <input id="pf-key" type="text" placeholder="C:\Users\TuUsuario\.ssh\id_ed25519">
+        <label class="check-row" style="margin-top: 0.35rem;">
+          <input id="pf-key-encrypted" type="checkbox">
+          <span>La llave privada está encriptada (pedir passphrase al conectar)</span>
+        </label>
+      </div>
+
+      <div class="dialog-actions">
+        <button type="button" id="pf-cancel" class="btn btn-ghost">Cancelar</button>
+        <button type="submit" class="btn btn-primary">Guardar Perfil</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- DIALOG: NUEVO TÚNEL -->
+  <dialog id="tunnel-dialog" closedby="any" aria-labelledby="tunnel-dialog-title">
+    <h1 id="tunnel-dialog-title">Configurar Túnel SSH</h1>
+    <form id="tunnel-form" class="form-grid" novalidate>
+      <div class="field">
+        <label for="tn-name">Nombre del túnel</label>
+        <input id="tn-name" type="text" required placeholder="Ej. PostgreSQL o Panel Web" data-error="tn-name-err" autofocus>
+        <div id="tn-name-err" class="error-msg"><span role="img" aria-label="Error">❌</span> Ingresa un nombre.</div>
+      </div>
+
+      <div class="field">
+        <label for="tn-type">Tipo de túnel</label>
+        <select id="tn-type">
+          <option value="local">Local (-L): Puerto de Debian → Windows</option>
+          <option value="remote">Remoto (-R): Puerto de Windows → Debian</option>
+          <option value="socks">Proxy SOCKS5 (-D): Navegar vía Debian</option>
+        </select>
+      </div>
+
+      <div class="grid-2-tight">
+        <div class="field">
+          <label for="tn-lhost">Host Local (Windows)</label>
+          <input id="tn-lhost" type="text" value="127.0.0.1" required>
+        </div>
+        <div class="field">
+          <label for="tn-lport">Puerto Local</label>
+          <input id="tn-lport" type="number" min="1" max="65535" value="8080" required data-error="tn-lport-err">
+          <div id="tn-lport-err" class="error-msg"><span role="img" aria-label="Error">❌</span> Puerto 1–65535.</div>
+        </div>
+      </div>
+
+      <div class="grid-2-tight" id="tn-remote-fields">
+        <div class="field">
+          <label for="tn-rhost">Host Destino (en Debian)</label>
+          <input id="tn-rhost" type="text" value="127.0.0.1" required>
+        </div>
+        <div class="field">
+          <label for="tn-rport">Puerto Destino</label>
+          <input id="tn-rport" type="number" min="1" max="65535" value="80" required data-error="tn-rport-err">
+          <div id="tn-rport-err" class="error-msg"><span role="img" aria-label="Error">❌</span> Puerto 1–65535.</div>
+        </div>
+      </div>
+
+      <div class="dialog-actions">
+        <button type="button" id="tn-cancel" class="btn btn-ghost">Cancelar</button>
+        <button type="submit" class="btn btn-primary">Guardar Túnel</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- DIALOG: CREDENCIALES DE SESIÓN -->
+  <dialog id="password-dialog" closedby="any" aria-labelledby="pwd-dialog-title">
+    <h1 id="pwd-dialog-title">Autenticación SSH</h1>
+    <form id="password-form" class="form-grid">
+      <p id="pwd-prompt-desc" class="hint">Ingresa la contraseña para esta sesión (no se guarda en disco).</p>
+      <div class="field">
+        <label for="pwd-input">Contraseña / Passphrase</label>
+        <input id="pwd-input" type="password" autocomplete="current-password" required autofocus>
+      </div>
+      <div class="dialog-actions">
+        <button type="button" id="pwd-cancel" class="btn btn-ghost">Cancelar</button>
+        <button type="submit" class="btn btn-primary">Conectar</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- DIALOG: CÓDIGO DE SEGURIDAD (BLOQUEO Y ACCIONES CRÍTICAS) -->
+  <dialog id="lock-code-dialog" closedby="any" aria-labelledby="lc-dialog-title">
+    <h1 id="lc-dialog-title">Código de Seguridad Requerido</h1>
+    <form id="lock-code-form" class="form-grid">
+      <p id="lc-desc" class="hint">Ingresa tu código de bloqueo para confirmar esta acción.</p>
+      <div class="field">
+        <label for="lc-input">Código de seguridad</label>
+        <input id="lc-input" type="password" autocomplete="off" required autofocus>
+      </div>
+      <div class="dialog-actions">
+        <button type="button" id="lc-cancel" class="btn btn-ghost">Cancelar</button>
+        <button type="submit" class="btn btn-primary">Confirmar</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- DIALOG: CONFIGURAR / CAMBIAR CÓDIGO -->
+  <dialog id="set-lockcode-dialog" closedby="any" aria-labelledby="slc-dialog-title">
+    <h1 id="slc-dialog-title">Configurar Código de Seguridad</h1>
+    <form id="set-lockcode-form" class="form-grid">
+      <p class="hint">Este código se pedirá al bloquear la pantalla y al guardar, modificar o eliminar perfiles, túneles o datos.</p>
+      <div class="field" id="slc-current-wrap">
+        <label for="slc-current">Código actual</label>
+        <input id="slc-current" type="password" autocomplete="off">
+      </div>
+      <div class="field">
+        <label for="slc-new">Nuevo código (mín. 4 caracteres)</label>
+        <input id="slc-new" type="password" minlength="4" autocomplete="off" required autofocus>
+      </div>
+      <div class="dialog-actions">
+        <button type="button" id="slc-cancel" class="btn btn-ghost">Cancelar</button>
+        <button type="submit" class="btn btn-primary">Guardar Código</button>
+      </div>
+    </form>
+  </dialog>
+
+  <div id="toast-region" class="toast-region" aria-live="polite"></div>
+
+  <script src="/vendor/xterm/lib/xterm.js"></script>
+  <script src="/vendor/xterm-fit/lib/addon-fit.js"></script>
+  <script src="/app.js"></script>
+</body>
+</html>
